@@ -39,12 +39,72 @@ function setStorageValue(storage, key, value) {
   }
 }
 
+function WorkspacePanelRoutes({ location, routes, status, loading, compact = true }) {
+  const routesElement = (
+    <Suspense fallback={
+      <div className="p-8 animate-pulse">
+        <div className="h-8 bg-theme-card rounded w-1/3 mb-4" />
+        <div className="grid grid-cols-3 gap-6">
+          {[...Array(6)].map((_, i) => <div key={i} className="h-40 bg-theme-card rounded-xl" />)}
+        </div>
+      </div>
+    }>
+      <Routes location={location}>
+        <Route path="/settings" element={<SettingsModal />} />
+        <Route path="/pixel/settings" element={<PixelSettings />} />
+        <Route path="/extensions/integrations" element={<Navigate to="/settings?section=integrations" replace />} />
+        <Route path="/remote-provider" element={<Navigate to="/settings?section=remote" replace />} />
+        {routes.filter(route => !['/pixel', '/pixel/settings', '/settings', '/extensions/integrations', '/remote-provider'].includes(route.path)).map(route => {
+          const Component = route.component
+          const props = typeof route.getProps === 'function' ? route.getProps({ status, loading }) : {}
+          return (
+            <Route
+              key={route.id || route.path}
+              path={route.path}
+              element={<Component {...props} compact={compact} />}
+            />
+          )
+        })}
+      </Routes>
+    </Suspense>
+  )
+  if (compact) return routesElement
+  return <div className="portal-workspace-page">{routesElement}</div>
+}
+
 function App() {
   const location = useLocation()
   const navigate = useNavigate()
+  const [portalChecked, setPortalChecked] = useState(false)
+  const [portalAvailable, setPortalAvailable] = useState(true)
   useEffect(() => {
-    if (location.pathname === '/pixel') navigate('/', {replace:true})
-  }, [location.pathname, navigate])
+    let active = true
+    let timer
+    const probe = async () => {
+      try {
+        const response = await fetch('/api/pixel/status', { cache: 'no-store' })
+        if (!response.ok) throw new Error('Portal status unavailable')
+        const data = await response.json()
+        if (active) setPortalAvailable(data?.detail !== 'Portal is not enabled')
+      } catch {
+        // Keep the last confirmed layout during transient status failures.
+      } finally {
+        // The route decision waits for a settled read, so the first paint
+        // never redirects before the install's Portal state is known.
+        if (active) {
+          setPortalChecked(true)
+          timer = globalThis.setTimeout(probe, 15000)
+        }
+      }
+    }
+    probe()
+    return () => { active = false; globalThis.clearTimeout(timer) }
+  }, [])
+  useEffect(() => {
+    if (portalChecked && location.pathname === '/pixel') {
+      navigate(portalAvailable ? '/' : '/dashboard', { replace: true })
+    }
+  }, [portalChecked, portalAvailable, location.pathname, navigate])
   const panelLocation = location
   const panelOpen = !['/', '/pixel'].includes(panelLocation.pathname)
   const [panelCollapsed, setPanelCollapsed] = useState(false)
@@ -82,6 +142,7 @@ function App() {
 
   const routes = useMemo(() => getInternalRoutes({ status, loading }), [status, loading])
   const handleToggle = useCallback(() => setSidebarCollapsed(c => !c), [])
+  const portalOpening = <p className="p-6 text-theme-text-muted">Opening Portal…</p>
 
   if (isTalkPath) {
     return (
@@ -130,38 +191,19 @@ function App() {
         <div className="portal-chat">
           {showUpdate && <PortalUpdateNotice version={version} onDismiss={dismissUpdate} onReview={() => navigate('/settings?section=updates')} />}
           {status?.bootstrap?.active && <BootstrapBanner bootstrap={status.bootstrap} />}
-          <Suspense fallback={<p className="p-6 text-theme-text-muted">Opening Portal…</p>}><Pixel systemStatus={status} /></Suspense>
+          <Suspense fallback={portalOpening}>
+            {portalAvailable
+              ? <Pixel systemStatus={status} />
+              : <WorkspacePanelRoutes location={panelLocation} routes={routes} status={status} loading={loading} compact={false} />}
+          </Suspense>
         </div>
-        {panelOpen && <aside style={{'--portal-panel-width':`${panelWidth}px`}} className={`portal-side-panel ${panelCollapsed ? 'is-collapsed' : ''}`} aria-label="Workspace panel">
+        {/* Without Portal the pages own the whole main area, like the pre-v3
+            control center; the side panel only exists alongside Pixel. */}
+        {portalAvailable && panelOpen && <aside style={{'--portal-panel-width':`${panelWidth}px`}} className={`portal-side-panel ${panelCollapsed ? 'is-collapsed' : ''}`} aria-label="Workspace panel">
           {!panelCollapsed && <PanelResizeHandle width={panelWidth} onResize={setPanelWidth} />}
           <header><strong>{routes.find(route => route.path === panelLocation.pathname)?.label || 'Workspace'}</strong><button className="pixel-metal-control" aria-label={panelCollapsed ? 'Expand workspace panel' : 'Collapse workspace panel'} onClick={() => setPanelCollapsed(value => !value)}><MetalMetricIcon icon={panelCollapsed ? PanelRightOpen : PanelRightClose}/></button><button className="pixel-metal-control" aria-label="Close workspace panel" onClick={() => navigate('/')}><MetalMetricIcon icon={X}/></button></header>
           <div className="portal-panel-content" hidden={panelCollapsed}>
-        <Suspense fallback={
-          <div className="p-8 animate-pulse">
-            <div className="h-8 bg-theme-card rounded w-1/3 mb-4" />
-            <div className="grid grid-cols-3 gap-6">
-              {[...Array(6)].map((_, i) => <div key={i} className="h-40 bg-theme-card rounded-xl" />)}
-            </div>
-          </div>
-        }>
-          <Routes location={panelLocation}>
-            <Route path="/settings" element={<SettingsModal />} />
-            <Route path="/pixel/settings" element={<PixelSettings />} />
-            <Route path="/extensions/integrations" element={<Navigate to="/settings?section=integrations" replace />} />
-            <Route path="/remote-provider" element={<Navigate to="/settings?section=remote" replace />} />
-            {routes.filter(route => !['/', '/pixel', '/pixel/settings', '/settings', '/extensions/integrations', '/remote-provider'].includes(route.path)).map(route => {
-              const Component = route.component
-              const props = typeof route.getProps === 'function' ? route.getProps({ status, loading }) : {}
-              return (
-                <Route
-                  key={route.id || route.path}
-                  path={route.path}
-                  element={<Component {...props} compact />}
-                />
-              )
-            })}
-          </Routes>
-        </Suspense>
+            <WorkspacePanelRoutes location={panelLocation} routes={routes} status={status} loading={loading} />
           </div>
         </aside>}
       </main>
